@@ -7,6 +7,13 @@ import os
 import random
 import copy
 import re
+import multiprocessing
+
+ALG_INSTANCE = None
+
+def _worker_run_iteration(seed):
+    random.seed(seed)
+    return ALG_INSTANCE.run_one_iteration()
 
 class AlignmentLabelGraph:
 
@@ -193,43 +200,48 @@ class AlignmentLabelGraph:
                 self.node_label[id]['label'].append(CHR)
                 self.node_label[id]['flag'] = 1
 
-    def label_correct(self, N):
-        global label
-        print('[Info] Starting label correction based on the overlap information between reads...')
-        node_label_total = {}
-        corrected_final = 0
-        for i in range(N):
-            corrected = 0
-            node_label_temp = copy.deepcopy(self.node_label)
-            nodes = list(self.node_label.keys())
-            random.shuffle(nodes)
-            for node in nodes:
-                if node_label_temp[node]['visited']==1:
-                    continue
-                visited, pre_key, pre_overlapdegree = self.Findprimary_up(node, node_label_temp)
-                visited_all = self.Findprimary_down(pre_key, pre_overlapdegree, visited, node_label_temp)
-                visited_all_length = len(visited_all)
-                for node in visited_all:
-                    if len(node_label_temp[node]['contained_node_list']) != 0:
-                        visited_all_length = visited_all_length + len(node_label_temp[node]['contained_node_list'])
-                if visited_all_length < self.number:
-                    continue
-                label_list = []
-                label_unified_flag = 0
-                for node in visited_all:
-                    if node_label_temp[node]['flag'] == 1:
-                        label_unified_flag = 1
-                        label = node_label_temp[node]['label'][0]
-                        break
-                    elif node_label_temp[node]['label'][0] != 'None':
-                        label_list += node_label_temp[node]['label']
-                if label_unified_flag == 0:
-                    if len(label_list) != 0:
-                        counter = Counter(label_list)
-                        most_common_labels = counter.most_common()
-                        max_label, max_num = most_common_labels[0]
-                        label = max_label
+    def run_one_iteration(self):
+        corrected = 0
+        node_label_temp = copy.deepcopy(self.node_label)
+        nodes = list(self.node_label.keys())
+        random.shuffle(nodes)
 
+        # Keep local results to avoid pickling the whole graph back if possible
+        # but we need to return labels found.
+        # Actually, the original code updates node_label_total with ALL nodes that have labels.
+        # So we should return a dict mapping node -> label for this iteration.
+        result_labels = {}
+
+        for node in nodes:
+            if node_label_temp[node]['visited']==1:
+                continue
+            visited, pre_key, pre_overlapdegree = self.Findprimary_up(node, node_label_temp)
+            visited_all = self.Findprimary_down(pre_key, pre_overlapdegree, visited, node_label_temp)
+            visited_all_length = len(visited_all)
+            for node in visited_all:
+                if len(node_label_temp[node]['contained_node_list']) != 0:
+                    visited_all_length = visited_all_length + len(node_label_temp[node]['contained_node_list'])
+            if visited_all_length < self.number:
+                continue
+            label_list = []
+            label_unified_flag = 0
+            label = None # Initialize as None
+
+            for node in visited_all:
+                if node_label_temp[node]['flag'] == 1:
+                    label_unified_flag = 1
+                    label = node_label_temp[node]['label'][0]
+                    break
+                elif node_label_temp[node]['label'][0] != 'None':
+                    label_list += node_label_temp[node]['label']
+            if label_unified_flag == 0:
+                if len(label_list) != 0:
+                    counter = Counter(label_list)
+                    most_common_labels = counter.most_common()
+                    max_label, max_num = most_common_labels[0]
+                    label = max_label
+
+            if label is not None:
                 for node in visited_all:
                     if label not in node_label_temp[node]['label']:
                         corrected += 1
@@ -244,12 +256,42 @@ class AlignmentLabelGraph:
                             else:
                                 node_label_temp[node]['label'] = [label]
 
-            for node in node_label_temp:
-                if node_label_temp[node]['label'][0] != "None":
+        # Collect results for this iteration
+        for node in node_label_temp:
+            if node_label_temp[node]['label'][0] != "None":
+                result_labels[node] = node_label_temp[node]['label'][0]
+
+        return result_labels
+
+    def label_correct(self, N, threads=1):
+        global label
+        global ALG_INSTANCE
+
+        print('[Info] Starting label correction based on the overlap information between reads...')
+        node_label_total = {}
+        corrected_final = 0
+
+        # Parallel execution
+        ALG_INSTANCE = self
+        try:
+            with multiprocessing.Pool(threads) as pool:
+                # Use iteration index as seed base
+                seeds = [random.randint(0, 1000000) for _ in range(N)]
+                results = pool.map(_worker_run_iteration, seeds)
+
+            for res_dict in results:
+                for node, lbl in res_dict.items():
                     if node not in node_label_total:
-                        node_label_total[node] = [node_label_temp[node]['label'][0]]
+                        node_label_total[node] = [lbl]
                     else:
-                        node_label_total[node].append(node_label_temp[node]['label'][0])
+                        node_label_total[node].append(lbl)
+
+        except Exception as e:
+            print(f"[Error] Parallel execution failed: {e}")
+            # Fallback to serial if needed? Or just let it crash.
+            raise e
+        finally:
+            ALG_INSTANCE = None
 
         for node in node_label_total:
             counter = Counter(node_label_total[node])
@@ -347,9 +389,3 @@ class AlignmentLabelGraph:
         ref_dict = hificcl_tools.readFastaAsDict(input_file)
         for key in ref_dict:
             self.ref_size_information[key] = sys.getsizeof(ref_dict[key])
-
-
-
-
-
-

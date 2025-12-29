@@ -29,7 +29,6 @@ def Binningchr(args):
     ALG.initial_label(map_file)
     ALG.overlap_degree_sort()
     N = iterations
-    ALG.label_correct(N)
+    ALG.label_correct(N, threads)
     file_list = ALG.write_chr_by_chr_reads(workdir, inputdict)
     return file_list, ALG.ref_size_information
-
